@@ -29,8 +29,8 @@ static const uint16_t SEPLOS_V3_REG_SFA_START = 0x1400;
 static const uint16_t SEPLOS_V3_REG_SPA1_START = 0x1300;
 static const uint16_t SEPLOS_V3_REG_SPA2_START = 0x1335;
 
-static const uint16_t SEPLOS_V3_EIA_LENGTH = 0x11;
-static const uint16_t SEPLOS_V3_EIB_LENGTH = 0x1A;
+static const uint16_t SEPLOS_V3_EIA_LENGTH = 0x1A;
+static const uint16_t SEPLOS_V3_EIB_LENGTH = 0x16;
 static const uint16_t SEPLOS_V3_EIC_LENGTH = 0x05;
 static const uint16_t SEPLOS_V3_PIA_LENGTH = 0x11;
 static const uint16_t SEPLOS_V3_PIB_LENGTH = 0x1A;
@@ -66,7 +66,8 @@ void SeplosBmsV3Ble::gattc_event_handler(esp_gattc_cb_event_t event, esp_gatt_if
       this->publish_state_(this->online_status_binary_sensor_, false);
       this->online_status_ = false;
       this->frame_buffer_.clear();
-      this->next_command_ = 0;
+      this->poll_.reset();
+      this->sync_pack_status_();
       this->pack_count_ = 0;
       break;
     }
@@ -75,6 +76,7 @@ void SeplosBmsV3Ble::gattc_event_handler(esp_gattc_cb_event_t event, esp_gatt_if
           this->parent_->get_characteristic(SEPLOS_BMS_V3_SERVICE_UUID, SEPLOS_BMS_V3_NOTIFY_CHARACTERISTIC_UUID);
       if (char_notify == nullptr) {
         ESP_LOGE(TAG, "[%s] No notify service found at device, not a Seplos BMS V3..?",
+                 this->parent_->address_str());
                  this->parent_->address_str());
         break;
       }
@@ -101,10 +103,8 @@ void SeplosBmsV3Ble::gattc_event_handler(esp_gattc_cb_event_t event, esp_gatt_if
       this->publish_state_(this->online_status_binary_sensor_, true);
       this->online_status_ = true;
 
-      if (!this->dynamic_command_queue_.empty()) {
-        this->send_command_(this->dynamic_command_queue_[0].function,
-                            this->build_modbus_payload_(this->dynamic_command_queue_[0]));
-      }
+      this->poll_.reset();
+      this->sync_pack_status_();
       break;
     }
     case ESP_GATTC_NOTIFY_EVT: {
@@ -124,67 +124,56 @@ void SeplosBmsV3Ble::dump_config() {
 }
 
 void SeplosBmsV3Ble::update() {
-  if (this->node_state != espbt::ClientState::ESTABLISHED) {
-    ESP_LOGW(TAG, "[%s] Not connected", this->parent_->address_str());
-    return;
-  }
+  // The loop scheduler completes outstanding reads before starting another pack.
+}
 
-  // Build command queue once when first update is called (all pack devices are registered by then)
-  this->build_dynamic_command_queue_();
-
-  if (this->next_command_ != 0) {
-    ESP_LOGW(TAG, "Command queue (%d of %d) was not completely processed", this->next_command_,
-             this->dynamic_command_queue_.size());
-  }
-
-  this->next_command_ = 0;
-  if (!this->dynamic_command_queue_.empty()) {
-    this->send_command_(this->dynamic_command_queue_[this->next_command_].function,
-                        this->build_modbus_payload_(this->dynamic_command_queue_[this->next_command_]));
-    this->next_command_++;
+void SeplosBmsV3Ble::sync_pack_status_() {
+  for (auto *pack : this->pack_devices_)
+    pack->set_online_status(this->poll_.online(pack->get_address()));
+  const uint8_t count = this->poll_.count();
+  if (count != this->pack_count_ ||
+      (this->pack_count_sensor_ != nullptr && !this->pack_count_sensor_->has_state())) {
+    this->pack_count_ = count;
+    this->publish_state_(this->pack_count_sensor_, float(count));
+    ESP_LOGI(TAG, "Detected %u online packs", count);
   }
 }
 
-void SeplosBmsV3Ble::assemble(const uint8_t *data, uint16_t length) {
-  if (this->frame_buffer_.size() > MAX_RESPONSE_SIZE) {
-    ESP_LOGW(TAG, "Frame dropped because of invalid length");
+void SeplosBmsV3Ble::loop() {
+  if (this->node_state != espbt::ClientState::ESTABLISHED) return;
+  PackPoll::Request request;
+  if (this->poll_.next(millis(), this->get_update_interval(), request)) {
     this->frame_buffer_.clear();
+    const SeplosV3Command cmd{request.address, 0x04, request.reg, request.words};
+    if (!this->send_command_(cmd.function, this->build_modbus_payload_(cmd))) this->poll_.fail();
   }
+  this->sync_pack_status_();
+}
 
-  // Add incoming data to buffer
+void SeplosBmsV3Ble::assemble(const uint8_t *data, uint16_t length) {
+  // Bound memory even for malformed or unsolicited notification streams.
+  if (length > MAX_RESPONSE_SIZE) return;
+  if (this->frame_buffer_.size() + length > MAX_RESPONSE_SIZE) this->frame_buffer_.clear();
   this->frame_buffer_.insert(this->frame_buffer_.end(), data, data + length);
-
-  // Check if we have a complete ModBus frame
-  if (this->frame_buffer_.size() >= 5) {
-    uint16_t data_len = this->frame_buffer_[2];
-
-    uint16_t expected_length = 3 + data_len + 2;  // header + data + CRC
-
-    if (this->frame_buffer_.size() >= expected_length) {
-      // Verify CRC
-      uint16_t frame_crc = this->frame_buffer_[expected_length - 2] | (this->frame_buffer_[expected_length - 1] << 8);
-      uint16_t computed_crc = this->crc16_(this->frame_buffer_.data(), expected_length - 2);
-
-      // if (computed_crc == frame_crc) {
-        std::vector<uint8_t> complete_frame(this->frame_buffer_.begin(), this->frame_buffer_.begin() + expected_length);
-        this->decode(complete_frame);
-
-        // Send next command if available
-        if (this->next_command_ < this->dynamic_command_queue_.size()) {
-          this->send_command_(this->dynamic_command_queue_[this->next_command_].function,
-                              this->build_modbus_payload_(this->dynamic_command_queue_[this->next_command_]));
-          this->next_command_++;
-        }
-        else
-        {
-          ESP_LOGD(TAG, "All commands processed");
-        }
-      // } else {
-      //   ESP_LOGW(TAG, "CRC check failed! 0x%04X != 0x%04X", computed_crc, frame_crc);
-      // }
-
-      this->frame_buffer_.clear();
+  while (this->frame_buffer_.size() >= 3) {
+    const auto &buffer = this->frame_buffer_;
+    const bool exception = buffer[1] == 0x84;
+    if (buffer[0] < 1 || buffer[0] > 16 ||
+        (!exception && (buffer[1] != 0x04 || (buffer[2] != 34 && buffer[2] != 52)))) {
+      this->frame_buffer_.erase(this->frame_buffer_.begin());
+      continue;
     }
+    const size_t expected = exception ? 5 : size_t(buffer[2]) + 5;
+    if (buffer.size() < expected) return;
+    if (PackPoll::crc(buffer.data(), expected - 2) !=
+        uint16_t(buffer[expected - 2] | (uint16_t(buffer[expected - 1]) << 8))) {
+      this->frame_buffer_.erase(this->frame_buffer_.begin());
+      continue;
+    }
+    const std::vector<uint8_t> frame(buffer.begin(), buffer.begin() + expected);
+    this->frame_buffer_.erase(this->frame_buffer_.begin(), this->frame_buffer_.begin() + expected);
+    if (this->poll_.accept(frame)) this->decode(frame);
+    this->sync_pack_status_();
   }
 }
 
@@ -197,18 +186,6 @@ void SeplosBmsV3Ble::decode(const std::vector<uint8_t> &data) {
 
   if (function & 0x80) {
     ESP_LOGW(TAG, "Error response from device 0x%02X, error code: 0x%02X", device, data[2]);
-    // if( this->next_command_ < this->dynamic_command_queue_.size()) {
-    //   this->send_command_(this->dynamic_command_queue_[this->next_command_].function,
-    //                       this->build_modbus_payload_(this->dynamic_command_queue_[this->next_command_]));
-    //   this->next_command_++;
-    // }
-    if( (0x02 == device) && (0x03 == data[2]) )
-    {
-       ESP_LOGW(TAG, "remove build command for unsupported pack");
-      if (this->dynamic_command_queue_.size() >= 2) {
-        this->dynamic_command_queue_.erase(this->dynamic_command_queue_.end() - 2, this->dynamic_command_queue_.end());
-      }
-    }
     return;
   }
 
@@ -629,35 +606,6 @@ void SeplosBmsV3Ble::publish_state_(text_sensor::TextSensor *text_sensor, const 
   if (text_sensor != nullptr) {
     text_sensor->publish_state(state);
   }
-}
-
-void SeplosBmsV3Ble::build_dynamic_command_queue_() {
-  if (!this->dynamic_command_queue_.empty()) {
-    ESP_LOGD(TAG, "Command queue already built with %d commands, skipping rebuild",
-             this->dynamic_command_queue_.size());
-    return;
-  }
-
-  // Add system commands (always present)
-  // for (const auto &cmd : SEPLOS_V3_SYSTEM_COMMANDS) {
-  //   this->dynamic_command_queue_.push_back(cmd);
-  // }
-
-  // Add pack-specific commands only for registered pack sensors
-  // This ensures commands are only sent to addresses that have corresponding pack components
-  for (const auto *pack_device : this->pack_devices_) {
-    uint8_t pack_address = pack_device->get_address();
-    ESP_LOGD(TAG, "Adding pack commands for registered address: 0x%02X", pack_address);
-
-    for (const auto &pack_cmd : SEPLOS_V3_PACK_COMMANDS) {
-      SeplosV3Command cmd = pack_cmd;
-      cmd.device = pack_address;
-      this->dynamic_command_queue_.push_back(cmd);
-    }
-  }
-
-  ESP_LOGD(TAG, "Built dynamic command queue with %d commands for %d registered packs",
-           this->dynamic_command_queue_.size(), this->pack_devices_.size());
 }
 
 }  // namespace seplos_bms_v3_ble

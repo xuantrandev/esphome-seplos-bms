@@ -1,6 +1,7 @@
 #pragma once
 
 #include "esphome/core/component.h"
+#include "pack_poll.h"
 #include "esphome/components/ble_client/ble_client.h"
 #include "esphome/components/esp32_ble_tracker/esp32_ble_tracker.h"
 #include "esphome/components/binary_sensor/binary_sensor.h"
@@ -27,12 +28,14 @@ class SeplosBmsV3BlePack {
  public:
   void set_parent(SeplosBmsV3Ble *parent) { parent_ = parent; }
   void set_address(uint8_t address) { address_ = address; }
+  virtual void set_online_status(bool online) = 0;
+  virtual void set_fastdata(bool fastdata) = 0;
   virtual void on_frame_data(const std::vector<uint8_t> &frame) = 0;
   uint8_t get_address() const { return address_; }
 
  protected:
   friend SeplosBmsV3Ble;
-  SeplosBmsV3Ble *parent_;
+  SeplosBmsV3Ble *parent_{nullptr};
   uint8_t address_;
 };
 
@@ -49,6 +52,7 @@ class SeplosBmsV3Ble : public esphome::ble_client::BLEClientNode, public Polling
                            esp_ble_gattc_cb_param_t *param) override;
   void dump_config() override;
   void update() override;
+  void loop() override;
   float get_setup_priority() const override { return setup_priority::DATA; }
 
   void set_charging_binary_sensor(binary_sensor::BinarySensor *charging_binary_sensor) {
@@ -192,9 +196,14 @@ class SeplosBmsV3Ble : public esphome::ble_client::BLEClientNode, public Polling
     pack_serial_number_text_sensor_ = pack_serial_number_text_sensor;
   }
 
+  void set_fastdata(bool fastdata) {
+    this->fastdata_ = fastdata;
+    for (auto *pack : pack_devices_) pack->set_fastdata(fastdata);
+  }
+
   void register_pack_component(SeplosBmsV3BlePack *pack_device) {
     pack_devices_.push_back(pack_device);
-    // Note: Command queue will be built during setup/connection to include commands for registered packs
+    poll_.add(pack_device->get_address());
   }
 
   void assemble(const uint8_t *data, uint16_t length);
@@ -203,74 +212,73 @@ class SeplosBmsV3Ble : public esphome::ble_client::BLEClientNode, public Polling
   void changemac(uint64_t address){this->parent_->set_address(address); this->mac_address_ = address;};
   bool get_online_status(){return this->online_status_;};
   uint64_t get_mac(){return this->parent_->get_address();};
-  void set_fastdata(bool fastdata){this->fastdata_ = fastdata;};
 
  protected:
   uint64_t mac_address_ = 0;
   bool online_status_ = false;
   bool fastdata_{false};
-  binary_sensor::BinarySensor *charging_binary_sensor_;
-  binary_sensor::BinarySensor *discharging_binary_sensor_;
-  binary_sensor::BinarySensor *online_status_binary_sensor_;
-  binary_sensor::BinarySensor *voltage_protection_binary_sensor_;
-  binary_sensor::BinarySensor *temperature_protection_binary_sensor_;
-  binary_sensor::BinarySensor *current_protection_binary_sensor_;
-  binary_sensor::BinarySensor *system_fault_binary_sensor_;
+  binary_sensor::BinarySensor *charging_binary_sensor_{nullptr};
+  binary_sensor::BinarySensor *discharging_binary_sensor_{nullptr};
+  binary_sensor::BinarySensor *online_status_binary_sensor_{nullptr};
+  binary_sensor::BinarySensor *voltage_protection_binary_sensor_{nullptr};
+  binary_sensor::BinarySensor *temperature_protection_binary_sensor_{nullptr};
+  binary_sensor::BinarySensor *current_protection_binary_sensor_{nullptr};
+  binary_sensor::BinarySensor *system_fault_binary_sensor_{nullptr};
 
-  sensor::Sensor *total_voltage_sensor_;
-  sensor::Sensor *current_sensor_;
-  sensor::Sensor *power_sensor_;
-  sensor::Sensor *charging_power_sensor_;
-  sensor::Sensor *discharging_power_sensor_;
-  sensor::Sensor *state_of_charge_sensor_;
-  sensor::Sensor *charging_cycles_sensor_;
-  sensor::Sensor *average_cell_temperature_sensor_;
-  sensor::Sensor *pack_count_sensor_;
-  sensor::Sensor *delta_voltage_sensor_;
-  sensor::Sensor *problem_code_sensor_;
-  sensor::Sensor *cycle_charge_sensor_;
-  sensor::Sensor *cycle_capacity_sensor_;
-  sensor::Sensor *runtime_sensor_;
-  sensor::Sensor *state_of_health_sensor_;
-  sensor::Sensor *capacity_remaining_sensor_;
-  sensor::Sensor *total_capacity_sensor_;
-  sensor::Sensor *rated_capacity_sensor_;
-  sensor::Sensor *ambient_temperature_sensor_;
-  sensor::Sensor *mosfet_temperature_sensor_;
-  sensor::Sensor *min_cell_temperature_sensor_;
-  sensor::Sensor *max_cell_temperature_sensor_;
-  sensor::Sensor *min_temperature_cell_sensor_;
-  sensor::Sensor *max_temperature_cell_sensor_;
-  sensor::Sensor *min_pack_voltage_sensor_;
-  sensor::Sensor *max_pack_voltage_sensor_;
-  sensor::Sensor *min_pack_voltage_id_sensor_;
-  sensor::Sensor *max_pack_voltage_id_sensor_;
-  sensor::Sensor *system_state_code_sensor_;
-  sensor::Sensor *voltage_event_code_sensor_;
-  sensor::Sensor *temperature_event_code_sensor_;
-  sensor::Sensor *current_event_code_sensor_;
-  sensor::Sensor *max_discharge_current_sensor_;
-  sensor::Sensor *max_charge_current_sensor_;
+  sensor::Sensor *total_voltage_sensor_{nullptr};
+  sensor::Sensor *current_sensor_{nullptr};
+  sensor::Sensor *power_sensor_{nullptr};
+  sensor::Sensor *charging_power_sensor_{nullptr};
+  sensor::Sensor *discharging_power_sensor_{nullptr};
+  sensor::Sensor *state_of_charge_sensor_{nullptr};
+  sensor::Sensor *charging_cycles_sensor_{nullptr};
+  sensor::Sensor *average_cell_temperature_sensor_{nullptr};
+  sensor::Sensor *pack_count_sensor_{nullptr};
+  sensor::Sensor *delta_voltage_sensor_{nullptr};
+  sensor::Sensor *problem_code_sensor_{nullptr};
+  sensor::Sensor *cycle_charge_sensor_{nullptr};
+  sensor::Sensor *cycle_capacity_sensor_{nullptr};
+  sensor::Sensor *runtime_sensor_{nullptr};
+  sensor::Sensor *state_of_health_sensor_{nullptr};
+  sensor::Sensor *capacity_remaining_sensor_{nullptr};
+  sensor::Sensor *total_capacity_sensor_{nullptr};
+  sensor::Sensor *rated_capacity_sensor_{nullptr};
+  sensor::Sensor *ambient_temperature_sensor_{nullptr};
+  sensor::Sensor *mosfet_temperature_sensor_{nullptr};
+  sensor::Sensor *min_cell_temperature_sensor_{nullptr};
+  sensor::Sensor *max_cell_temperature_sensor_{nullptr};
+  sensor::Sensor *min_temperature_cell_sensor_{nullptr};
+  sensor::Sensor *max_temperature_cell_sensor_{nullptr};
+  sensor::Sensor *min_pack_voltage_sensor_{nullptr};
+  sensor::Sensor *max_pack_voltage_sensor_{nullptr};
+  sensor::Sensor *min_pack_voltage_id_sensor_{nullptr};
+  sensor::Sensor *max_pack_voltage_id_sensor_{nullptr};
+  sensor::Sensor *system_state_code_sensor_{nullptr};
+  sensor::Sensor *voltage_event_code_sensor_{nullptr};
+  sensor::Sensor *temperature_event_code_sensor_{nullptr};
+  sensor::Sensor *current_event_code_sensor_{nullptr};
+  sensor::Sensor *max_discharge_current_sensor_{nullptr};
+  sensor::Sensor *max_charge_current_sensor_{nullptr};
 
-  sensor::Sensor *min_cell_voltage_sensor_;
-  sensor::Sensor *max_cell_voltage_sensor_;
-  sensor::Sensor *min_voltage_cell_sensor_;
-  sensor::Sensor *max_voltage_cell_sensor_;
+  sensor::Sensor *min_cell_voltage_sensor_{nullptr};
+  sensor::Sensor *max_cell_voltage_sensor_{nullptr};
+  sensor::Sensor *min_voltage_cell_sensor_{nullptr};
+  sensor::Sensor *max_voltage_cell_sensor_{nullptr};
 
-  text_sensor::TextSensor *problem_text_sensor_;
-  text_sensor::TextSensor *factory_name_text_sensor_;
-  text_sensor::TextSensor *device_name_text_sensor_;
-  text_sensor::TextSensor *firmware_version_text_sensor_;
-  text_sensor::TextSensor *bms_serial_number_text_sensor_;
-  text_sensor::TextSensor *pack_serial_number_text_sensor_;
+  text_sensor::TextSensor *problem_text_sensor_{nullptr};
+  text_sensor::TextSensor *factory_name_text_sensor_{nullptr};
+  text_sensor::TextSensor *device_name_text_sensor_{nullptr};
+  text_sensor::TextSensor *firmware_version_text_sensor_{nullptr};
+  text_sensor::TextSensor *bms_serial_number_text_sensor_{nullptr};
+  text_sensor::TextSensor *pack_serial_number_text_sensor_{nullptr};
 
   std::vector<uint8_t> frame_buffer_;
   uint16_t char_notify_handle_;
   uint16_t char_command_handle_;
-  uint8_t next_command_{0};
+  PackPoll poll_;
+  void sync_pack_status_();
   uint8_t pack_count_{0};
   std::vector<SeplosBmsV3BlePack *> pack_devices_;
-  std::vector<SeplosV3Command> dynamic_command_queue_;
   std::vector<uint8_t> build_modbus_payload_(const SeplosV3Command &cmd);
   uint16_t crc16_(const uint8_t *data, uint16_t length);
 
@@ -284,7 +292,6 @@ class SeplosBmsV3Ble : public esphome::ble_client::BLEClientNode, public Polling
   void decode_pct_data_(const std::vector<uint8_t> &data);
   void decode_sfa_data_(const std::vector<uint8_t> &data);
   void decode_spa_data_(const std::vector<uint8_t> &data);
-  void build_dynamic_command_queue_();
 };
 
 }  // namespace seplos_bms_v3_ble

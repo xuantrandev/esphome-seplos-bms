@@ -29,7 +29,7 @@ class SeplosBmsV3BlePack : public Component, public seplos_bms_v3_ble::SeplosBms
   void set_mosfet_temperature_sensor(sensor::Sensor *sensor) { mosfet_temperature_sensor_ = sensor; }
 
   void on_frame_data(const std::vector<uint8_t> &frame) override;
-  void set_fastdata(bool fastdata){this->fastdata_ = fastdata;};
+  void set_fastdata(bool fastdata) override {this->fastdata_ = fastdata;};
   void set_data_text_sensor(text_sensor::TextSensor *data_text_sensor) { data_text_sensor_ = data_text_sensor; }
   void set_json_text_sensor(text_sensor::TextSensor *s) { json_text_sensor_ = s; }
 
@@ -46,6 +46,7 @@ class SeplosBmsV3BlePack : public Component, public seplos_bms_v3_ble::SeplosBms
   uint8_t get_mincellidx() { return mincellidx_; };
   uint8_t get_maxcellidx() { return maxcellidx_; };
   uint16_t get_capacity() { return capacity_; };
+  void set_online_status(bool online) override { online_status_ = online; }
   bool get_online_status() { return online_status_; };
   void set_name(const std::string &name) { this->component_name_ = name; }
   const std::string &get_name() const { return this->component_name_; }
@@ -71,7 +72,7 @@ private:
   uint8_t mincellidx_{0};
   uint8_t maxcellidx_{0};
   bool fastdata_{false};
-  text_sensor::TextSensor *data_text_sensor_;
+  text_sensor::TextSensor *data_text_sensor_{nullptr};
   text_sensor::TextSensor *json_text_sensor_{nullptr};
   void decode_pack_pia_data_(const std::vector<uint8_t> &data);
   void decode_pack_pib_data_(const std::vector<uint8_t> &data);

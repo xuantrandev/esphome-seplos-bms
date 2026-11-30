@@ -86,7 +86,6 @@ void SeplosBmsV3BlePack::decode_pack_pia_data_(const std::vector<uint8_t> &data)
     ESP_LOGW(TAG, "PIA data too short: %d bytes", data.size());
     return;
   }
-  this->online_status_ = true;
   this->publish_state_(this->pack_voltage_sensor_, seplos_get_16bit(0) * 0.01f);
   this->publish_state_(this->pack_current_sensor_, (int16_t) seplos_get_16bit(2) * 0.01f);
   this->publish_state_(this->pack_battery_level_sensor_, seplos_get_16bit(10) * 0.1f);

@@ -31,7 +31,7 @@ CONFIG_SCHEMA = (
 def seplos_bms_v3_ble_device_schema(default_address):
     schema = {
         cv.GenerateID(CONF_SEPLOS_BMS_V3_BLE_ID): cv.use_id(SeplosBmsV3Ble),
-        cv.Optional(CONF_ADDRESS, default=default_address): cv.hex_uint8_t,
+        cv.Optional(CONF_ADDRESS, default=default_address): cv.All(cv.hex_uint8_t, cv.Range(min=1, max=16)),
     }
     return cv.Schema(schema)
 
