@@ -77,7 +77,6 @@ void SeplosBmsV3Ble::gattc_event_handler(esp_gattc_cb_event_t event, esp_gatt_if
       if (char_notify == nullptr) {
         ESP_LOGE(TAG, "[%s] No notify service found at device, not a Seplos BMS V3..?",
                  this->parent_->address_str());
-                 this->parent_->address_str());
         break;
       }
       this->char_notify_handle_ = char_notify->handle;
